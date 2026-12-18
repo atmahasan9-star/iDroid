@@ -209,6 +209,12 @@ public class GpuDriverTest {
         checkAttempts();
         checkDriverOrder();
         checkRenderBoxGpu();
+        // Low-memory surface RAM cap: the 6 GB class gets 384 MiB; larger devices
+        // (and an unknown total) keep the host default.
+        long gib = 1L << 30;
+        if (Gpu.surfaceRamMiB(6 * gib) != 384 || Gpu.surfaceRamMiB(8 * gib) != 0
+                || Gpu.surfaceRamMiB(12 * gib) != 0 || Gpu.surfaceRamMiB(0) != 0)
+            throw new AssertionError("surface RAM cap");
         // At 8 GB there is no memory warning. The CPU result alone keeps the notice.
         if (!Gpu.Probe.SERVICES.cpuRendering() || !Gpu.Probe.NO_HOST.cpuRendering()
                 || !Gpu.Probe.REFUSED.cpuRendering() || Gpu.Probe.YES.cpuRendering()

@@ -174,15 +174,57 @@ void clear_outside_nesting(uint64_t lo, uint64_t hi) {
   }
 }
 
+// True if no existing mapping overlaps [lo, hi), read from /proc/self/maps. Only the
+// pre-4.17 fallback in reserve_all() needs this; false (including an unreadable maps)
+// means the range must not be taken with MAP_FIXED.
+bool range_unmapped(uint64_t lo, uint64_t hi) {
+  const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  bool free = true;
+  memobj::scan_maps_text(
+      fd, lo,
+      [&](uint64_t mlo, uint64_t mhi, uint64_t, int, bool, const char*) {
+        if (mlo >= hi) return false;  // maps is sorted: nothing later overlaps either
+        if (mhi > lo) free = false;
+        return free;
+      },
+      false);
+  close(fd);
+  return free;
+}
+
 }  // namespace
 
 void reserve_all() {
   if (identity::mac()) g_guest_hi = kGuestHiMac;
-  void* r = mmap(reinterpret_cast<void*>(kGuestLo), g_guest_hi - kGuestLo, PROT_NONE,
+  void* const want = reinterpret_cast<void*>(kGuestLo);
+  const uint64_t len = g_guest_hi - kGuestLo;
+  // MAP_FIXED_NOREPLACE (Linux 4.17+) takes the range atomically or not at all. A kernel
+  // older than that ignores the unknown flag and treats the address as a hint, so it may
+  // succeed somewhere else: that stray mapping is dropped, never used, and the range is
+  // then taken with MAP_FIXED only after /proc/self/maps shows it empty, so nothing the
+  // host already mapped there is clobbered. This is what lets a non-PAuth 4.14 kernel
+  // (e.g. vayu) boot ikernel; the check-then-map window is the price, and reserve_all()
+  // runs once, before any guest thread exists.
+  void* r = mmap(want, len, PROT_NONE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-  if (r != reinterpret_cast<void*>(kGuestLo))
-    fatal("cannot reserve the guest range %#llx..%#llx: %s", (unsigned long long)kGuestLo,
-          (unsigned long long)g_guest_hi, strerror(errno));
+  if (r != want) {
+    int err = errno;
+    if (r != MAP_FAILED) {
+      munmap(r, len);
+      err = EEXIST;  // a stray success leaves errno stale; the range was not free to take
+    }
+    bool reserved = false;
+    if (range_unmapped(kGuestLo, g_guest_hi)) {
+      r = mmap(want, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED,
+               -1, 0);
+      reserved = (r == want);
+      if (!reserved) err = errno;
+    }
+    if (!reserved)
+      fatal("cannot reserve the guest range %#llx..%#llx: %s", (unsigned long long)kGuestLo,
+            (unsigned long long)g_guest_hi, strerror(err));
+  }
   // Keep the commpage nesting area out of the allocator.
   set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
   memobj::bump_maps_gen();

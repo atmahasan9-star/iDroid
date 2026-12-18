@@ -137,6 +137,22 @@ final class Gpu {
         }
     }
 
+    /**
+     * The GPU host's surface RAM cap in MiB for a device with this much total memory, or 0
+     * for the host's own default (1024 MiB). The surface RAM is a memfd whose pages exist
+     * only once touched, so the cap does not reserve memory up front; it bounds how many
+     * IOSurfaces the GPU can use in place before the rest are copied. On a 6 GB phone
+     * (vayu and the like) that in-place working set is worth trading for headroom: 384 MiB
+     * still holds dozens of full-screen surfaces. Above the 6 GB class the default
+     * stands, so larger-memory devices are unchanged. A --surface-ram in
+     * gpu-host.args is appended after this and wins.
+     */
+    static int surfaceRamMiB(long totalBytes) {
+        if (totalBytes <= 0) return 0;
+        if (totalBytes <= 13L << 29) return 384;  // up to 6.5 GiB: the 6 GB class
+        return 0;
+    }
+
     /** The user's choice to have iOS drawn on the CPU where the GPU cannot draw for it. */
     private static final String CPU_PREF = "cpu_rendering";
 
@@ -358,6 +374,9 @@ final class Gpu {
             cmd.add(host.getPath());
             cmd.addAll(driver(c, driver));
             if (adapt) cmd.add("--adapt");
+            int surfaceRam = surfaceRamMiB(Setup.totalMemory(c));
+            if (surfaceRam > 0)
+                Collections.addAll(cmd, "--surface-ram", Integer.toString(surfaceRam));
             return cmd;
         }
 
